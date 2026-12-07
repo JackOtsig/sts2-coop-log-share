@@ -1,0 +1,327 @@
+using System.IO.Compression;
+using System.Text;
+using Godot;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+using MegaCrit.Sts2.Core.Platform;
+using MegaCrit.Sts2.Core.Runs;
+
+namespace Sts2LogShare;
+
+/// <summary>
+/// Streams your numbered log lines to every partner and writes theirs to disk.
+///
+/// THE PROTOCOL (all reliable, so lines arrive in order while connected):
+///   * Hello on connecting: "I'm here, I have your lines up to N (from your session S); send the
+///     rest, and say hello back." The reply carries the same, so both directions catch up. This is
+///     what refills the lines lost while someone was disconnected.
+///   * Lines: up to 500 numbered lines per message, deflate-compressed, at most 64 KB of text per
+///     partner every quarter second, so a big catch-up never floods the game's own traffic.
+///   * Heartbeat (a Hello without resync) every 5 seconds to each partner that has said hello. A partner not heard from for 15 seconds
+///     isn't sent anything until they are heard from again, and then they're resynced.
+///   * A batch that skips lines (something got lost) is dropped and a resync is asked for.
+///
+/// A partner restarting their game shows up as a new session id: their file gets a marker line
+/// and numbering starts again.
+/// </summary>
+internal static class Share
+{
+    internal sealed class Peer
+    {
+        public ulong NetId;
+        public string Name = "";
+        public uint TheirSession;
+        public int TheirLastSeq;
+        public int NextToSend = 1;
+        public bool AfterResync = true;
+        public bool Ready;
+        public double LastHeard;
+        public double LastAsk;
+    }
+
+    private const double Tick = 0.25, Heartbeat = 5, StaleAfter = 15;
+    private const int BudgetPerTick = 64 * 1024, BatchBytes = 48 * 1024, BatchLines = 500;
+    private const char Separator = '\u001e';
+
+    private static INetGameService? _service;
+    private static readonly Dictionary<ulong, Peer> _peers = new();
+    private static bool _helloPending;
+    private static double _nextHeartbeat;
+    private static double _now;
+
+    internal static ulong Me => _service?.NetId ?? 0;
+
+    internal static void Start() => _ = Loop();
+
+    private static async Task Loop()
+    {
+        SceneTree? tree;
+        while ((tree = Engine.GetMainLoop() as SceneTree) is null) await Task.Delay(500);
+        double nextTick = 0, lastWarn = -60;
+        bool f8WasDown = false;
+        while (true)
+        {
+            await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+            _now = Time.GetTicksMsec() / 1000.0;
+            try
+            {
+                bool f8 = Input.IsKeyPressed(Key.F8);
+                if (f8 && !f8WasDown) FullLog.Request();
+                f8WasDown = f8;
+
+                if (_now >= nextTick)
+                {
+                    nextTick = _now + Tick;
+                    Step();
+                }
+                Toast.Tick(_now);
+            }
+            catch (Exception ex)
+            {
+                if (_now - lastWarn > 60) Main.Logger.Warn($"Log share step failed: {ex.Message}");
+                lastWarn = _now;
+            }
+        }
+    }
+
+    private static void Step()
+    {
+        Capture.Drain();
+        Attach();
+        if (_service is null) return;
+
+        Files.WriteOwn(NameOf(Me));
+
+        if (_service.IsConnected)
+        {
+            if (_helloPending) { _helloPending = false; SendHello(0, wantReply: true, resync: true); }
+
+            foreach (var peer in _peers.Values)
+                if (IsLive(peer)) SendLines(peer);
+
+            if (_now >= _nextHeartbeat)
+            {
+                _nextHeartbeat = _now + Heartbeat;
+                // Only to partners that have said hello (so their handlers exist; a message type
+                // with no handler makes the game log an error). Quiet ones too, so a long hiccup
+                // without a reconnect still recovers.
+                foreach (var peer in _peers.Values.Where(p => p.Ready).ToList())
+                    SendHello(peer.NetId, wantReply: false, resync: false);
+            }
+
+            FullLog.Pump();
+        }
+        Files.Flush();
+    }
+
+    // ------------------------------------------------------------------ connection
+
+    private static void Attach()
+    {
+        var service = RunManager.Instance?.NetService;
+        bool coop = service is NetHostGameService or NetClientGameService;
+        if (ReferenceEquals(service, _service)) return;
+        if (!coop)
+        {
+            // Back to the menu or solo: keep the last co-op service until a new one appears,
+            // so files and partner state carry over a rejoin.
+            return;
+        }
+
+        Detach();
+        service!.RegisterMessageHandler<Sts2LogShareHelloMessage>(OnHello);
+        service.RegisterMessageHandler<Sts2LogShareLinesMessage>(OnLines);
+        service.RegisterMessageHandler<Sts2LogShareFileRequestMessage>(FullLog.OnRequest);
+        service.RegisterMessageHandler<Sts2LogShareFileChunkMessage>(FullLog.OnChunk);
+        _service = service;
+        _helloPending = true;
+        foreach (var peer in _peers.Values) peer.Ready = false;
+        Files.Start();
+        Main.Logger.Info($"Sharing logs in this co-op game. Session folder: {Files.ShortFolder}");
+    }
+
+    private static void Detach()
+    {
+        if (_service is null) return;
+        try
+        {
+            _service.UnregisterMessageHandler<Sts2LogShareHelloMessage>(OnHello);
+            _service.UnregisterMessageHandler<Sts2LogShareLinesMessage>(OnLines);
+            _service.UnregisterMessageHandler<Sts2LogShareFileRequestMessage>(FullLog.OnRequest);
+            _service.UnregisterMessageHandler<Sts2LogShareFileChunkMessage>(FullLog.OnChunk);
+        }
+        catch { /* the old service may already be torn down */ }
+        _service = null;
+    }
+
+    internal static void Send<T>(T message, ulong target) where T : INetMessage
+    {
+        if (_service is null || !_service.IsConnected) return;
+        if (_service is NetHostGameService host && target != 0) host.SendMessage(message, target);
+        else _service.SendMessage(message);
+    }
+
+    // ------------------------------------------------------------------ peers
+
+    internal static bool IsLive(Peer peer) => peer.Ready && _now - peer.LastHeard < StaleAfter;
+
+    internal static List<Peer> LivePeers() => _peers.Values.Where(IsLive).ToList();
+
+    internal static bool IsLive(ulong netId) => _peers.TryGetValue(netId, out var p) && IsLive(p);
+
+    private static Peer PeerFor(ulong netId)
+    {
+        if (!_peers.TryGetValue(netId, out var peer))
+        {
+            peer = new Peer { NetId = netId, Name = NameOf(netId) };
+            _peers[netId] = peer;
+        }
+        return peer;
+    }
+
+    internal static string NameOf(ulong netId)
+    {
+        if (_peers.TryGetValue(netId, out var known) && known.Name.Length > 0) return known.Name;
+        try
+        {
+            if (_service is not null)
+            {
+                string name = PlatformUtil.GetPlayerNameRaw(_service.Platform, netId);
+                if (!string.IsNullOrWhiteSpace(name)) return name;
+            }
+        }
+        catch { /* fall through */ }
+        return $"Player {netId}";
+    }
+
+    /// <summary>Their game restarted: new numbering, and a marker in their file.</summary>
+    private static void CheckSession(Peer peer, uint session)
+    {
+        if (peer.TheirSession == session) return;
+        if (peer.TheirSession != 0) Files.NotePartner(peer.Name, "their game restarted");
+        peer.TheirSession = session;
+        peer.TheirLastSeq = 0;
+    }
+
+    // ------------------------------------------------------------------ hello
+
+    private static void SendHello(ulong target, bool wantReply, bool resync)
+    {
+        Send(new Sts2LogShareHelloMessage
+        {
+            from = Me,
+            target = target,
+            session = Capture.SessionId,
+            wantReply = wantReply,
+            resync = resync,
+            known = _peers.Values.Select(p => (p.NetId, p.TheirSession, p.TheirLastSeq)).ToList(),
+        }, target);
+    }
+
+    private static void OnHello(Sts2LogShareHelloMessage message, ulong senderId)
+    {
+        try
+        {
+            if (message.from == Me || (message.target != 0 && message.target != Me)) return;
+            var peer = PeerFor(message.from);
+            bool wasQuiet = !IsLive(peer);
+            peer.LastHeard = _now;
+            CheckSession(peer, message.session);
+
+            if (message.resync || wasQuiet)
+            {
+                var mine = (message.known ?? new()).FirstOrDefault(k => k.netId == Me);
+                int have = mine.netId == Me && mine.session == Capture.SessionId ? mine.seq : 0;
+                peer.NextToSend = Math.Max(have + 1, Capture.FirstSeq);
+                peer.AfterResync = true;
+            }
+            if (!peer.Ready) Main.Logger.Info($"Sharing logs with {peer.Name}.");
+            peer.Ready = true;
+
+            if (message.wantReply) SendHello(message.from, wantReply: false, resync: true);
+        }
+        catch (Exception ex) { Main.Logger.Warn($"Bad log share hello: {ex.Message}"); }
+    }
+
+    // ------------------------------------------------------------------ lines
+
+    private static void SendLines(Peer peer)
+    {
+        if (peer.NextToSend < Capture.FirstSeq) { peer.NextToSend = Capture.FirstSeq; peer.AfterResync = true; }
+        int budget = BudgetPerTick;
+        while (peer.NextToSend <= Capture.LastSeq && budget > 0)
+        {
+            var batch = new List<string>();
+            int size = 0, seq = peer.NextToSend;
+            while (seq <= Capture.LastSeq && batch.Count < BatchLines && size < BatchBytes)
+            {
+                var line = Capture.Get(seq++);
+                batch.Add(line);
+                size += line.Length + 1;
+            }
+            Send(new Sts2LogShareLinesMessage
+            {
+                from = Me,
+                target = peer.NetId,
+                session = Capture.SessionId,
+                firstSeq = peer.NextToSend,
+                count = batch.Count,
+                afterResync = peer.AfterResync,
+                packed = Pack(batch),
+            }, peer.NetId);
+            peer.AfterResync = false;
+            peer.NextToSend = seq;
+            budget -= size;
+        }
+    }
+
+    private static void OnLines(Sts2LogShareLinesMessage message, ulong senderId)
+    {
+        try
+        {
+            if (message.from == Me || (message.target != 0 && message.target != Me)) return;
+            var peer = PeerFor(message.from);
+            peer.LastHeard = _now;
+            CheckSession(peer, message.session);
+
+            int expected = peer.TheirLastSeq + 1;
+            if (message.firstSeq > expected && !message.afterResync)
+            {
+                // Something went missing (a drop). Ask for the rest, at most every 3 seconds.
+                if (_now - peer.LastAsk > 3)
+                {
+                    peer.LastAsk = _now;
+                    SendHello(peer.NetId, wantReply: false, resync: true);
+                }
+                return;
+            }
+
+            var lines = Unpack(message.packed);
+            if (message.firstSeq > expected)
+                Files.NotePartner(peer.Name, $"{message.firstSeq - expected} earlier line(s) were no longer available");
+
+            int skip = Math.Max(0, expected - message.firstSeq);
+            if (skip >= lines.Count) return;            // all already written
+            Files.WritePartner(peer.Name, lines.Skip(skip));
+            peer.TheirLastSeq = message.firstSeq + lines.Count - 1;
+        }
+        catch (Exception ex) { Main.Logger.Warn($"Bad log share batch: {ex.Message}"); }
+    }
+
+    private static byte[] Pack(List<string> lines)
+    {
+        var raw = Encoding.UTF8.GetBytes(string.Join(Separator, lines));
+        using var output = new MemoryStream();
+        using (var deflate = new DeflateStream(output, CompressionLevel.Fastest, leaveOpen: true))
+            deflate.Write(raw, 0, raw.Length);
+        return output.ToArray();
+    }
+
+    private static List<string> Unpack(byte[] packed)
+    {
+        using var input = new DeflateStream(new MemoryStream(packed), CompressionMode.Decompress);
+        using var text = new StreamReader(input, Encoding.UTF8);
+        return text.ReadToEnd().Split(Separator).ToList();
+    }
+}

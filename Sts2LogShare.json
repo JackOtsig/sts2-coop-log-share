@@ -1,0 +1,12 @@
+{
+  "id": "Sts2LogShare",
+  "name": "Co-op Log Share",
+  "author": "Jack",
+  "description": "In co-op, each player's game log is copied to the other players as you play, into one folder per session with a file per player, all timestamped. Press F8 to fetch your partner's full log. For reporting co-op bugs.",
+  "version": "0.1.2",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": true,
+  "min_game_version": "0.111.1",
+  "dependencies": []
+}
