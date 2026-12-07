@@ -2,7 +2,7 @@
 
 A mod for Slay the Spire 2. [Get it on the Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3835786375).
 
-**New and untested.** Built for tracking down co-op bugs. Please leave a comment if anything breaks.
+Built for tracking down co-op bugs. If something breaks, please leave a comment.
 
 When something goes wrong in co-op, the useful half of the story is usually in the other player's log, and getting that file off their computer afterwards rarely happens. With this mod, your games send each other their logs while you play. It's optional: people without it can still play with you.
 
@@ -39,7 +39,7 @@ The code in this repo is under the [MIT license](LICENSE). This is an unofficial
 
 ## 简体中文
 
-**较新，尚未经过测试。**用于排查多人游戏中的问题。
+用于排查多人游戏中的问题，遇到问题请留言。
 
 游戏过程中，安装了本模组的玩家会互相发送游戏日志，保存在游戏数据文件夹的 `logs/coop/<日期时间>` 中，每位玩家一个文件，时间统一为 UTC。按 **F8** 可以获取队友在当前房间中的完整日志。
 
