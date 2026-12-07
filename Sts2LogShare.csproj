@@ -3,7 +3,7 @@
   <PropertyGroup>
     <AssemblyName>Sts2LogShare</AssemblyName>
     <RootNamespace>Sts2LogShare</RootNamespace>
-    <Version>0.1.2</Version>
+    <Version>0.2.0</Version>
     <Sts2VerifiedAgainst>0.111.1</Sts2VerifiedAgainst>
   </PropertyGroup>
 

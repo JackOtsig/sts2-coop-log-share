@@ -60,8 +60,6 @@ internal static class Capture
 
     private static bool Wanted(LogLevel level, string text)
     {
-        // The message bus describing our own traffic. Our own [Sts2LogShare] lines are kept.
-        if (text.Contains("Sts2LogShare") && !text.StartsWith("[Sts2LogShare]")) return false;
         return level switch
         {
             LogLevel.Info or LogLevel.Warn or LogLevel.Error or LogLevel.Load => true,

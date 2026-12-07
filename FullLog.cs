@@ -7,12 +7,11 @@ using Sts2Loc;
 namespace Sts2LogShare;
 
 /// <summary>
-/// F8: fetch every partner's complete log files.
+/// F8: fetch every partner's complete log of the current lobby.
 ///
-/// The partner sends two files: the current godot.log and the newest older one. People often
-/// restart the game after something breaks, and then the log that saw it is the older one. Each is
+/// The partner sends their godot.log from the point where the lobby started (see Lobby). It's
 /// gzipped (about a tenth of the size) and sent in 48 KB pieces, one piece per quarter second
-/// (about 190 KB/s), so a typical 2-3 MB compressed log takes 10-20 seconds and doesn't crowd out
+/// (about 190 KB/s), so a 2-3 MB compressed log takes 10-20 seconds and doesn't crowd out
 /// the game's own traffic. Received files are saved into the session folder.
 /// </summary>
 internal static class FullLog
@@ -54,46 +53,34 @@ internal static class FullLog
             Share.Send(new Sts2LogShareFileRequestMessage { from = Share.Me, target = peer.NetId }, peer.NetId);
         string names = string.Join(" and ", peers.Select(p => p.Name));
         Toast.Show(L.F("Asking {0} for their full log...", string.Join(L.T(" and "), peers.Select(p => p.Name))));
-        Main.Logger.Info($"Asked {names} for their full log files.");
+        Main.Logger.Info($"Asked {names} for their full log of this lobby.");
     }
 
-    internal static void OnRequest(Sts2LogShareFileRequestMessage message, ulong senderId)
+    internal static void OnRequest(Sts2LogShareFileRequestMessage message)
     {
-        if (message.from == Share.Me || (message.target != 0 && message.target != Share.Me)) return;
         string name = Share.NameOf(message.from);
         Toast.Show(L.F("Sending your game log to {0}...", name));
-        Main.Logger.Info($"{name} asked for our full log files; sending.");
+        Main.Logger.Info($"{name} asked for our full log of this lobby; sending.");
 
         ulong to = message.from;
-        string folder = ProjectSettings.GlobalizePath("user://logs");
+        string path = Path.Combine(ProjectSettings.GlobalizePath("user://logs"), "godot.log");
+        string marker = Lobby.Current!.Marker;
         _ = Task.Run(() =>
         {
-            try
-            {
-                foreach (var path in FilesToSend(folder))
-                    _prepared.Enqueue(Prepare(to, path));
-            }
-            catch (Exception ex) { Main.Logger.Warn($"Could not prepare the log files: {ex.Message}"); }
+            try { _prepared.Enqueue(Prepare(to, path, marker)); }
+            catch (Exception ex) { Main.Logger.Warn($"Could not prepare the log file: {ex.Message}"); }
         });
     }
 
-    private static IEnumerable<string> FilesToSend(string folder)
-    {
-        string current = Path.Combine(folder, "godot.log");
-        if (File.Exists(current)) yield return current;
-        var previous = Directory.EnumerateFiles(folder, "godot*.log")
-            .Where(f => !string.Equals(Path.GetFileName(f), "godot.log", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .FirstOrDefault();
-        if (previous is not null) yield return previous;
-    }
-
-    private static Outgoing Prepare(ulong to, string path)
+    private static Outgoing Prepare(ulong to, string path, string marker)
     {
         string text;
         using (var stream = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var reader = new StreamReader(stream, Encoding.UTF8))
-            text = Redact.Text(reader.ReadToEnd());
+            text = reader.ReadToEnd();
+        int start = text.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) throw new InvalidDataException("can't tell where this lobby starts in godot.log, so nothing was sent");
+        text = Redact.Text(text[start..]);
 
         var raw = Encoding.UTF8.GetBytes(text);
         using var output = new MemoryStream();
@@ -143,11 +130,10 @@ internal static class FullLog
         }
     }
 
-    internal static void OnChunk(Sts2LogShareFileChunkMessage message, ulong senderId)
+    internal static void OnChunk(Sts2LogShareFileChunkMessage message)
     {
         try
         {
-            if (message.from == Share.Me || (message.target != 0 && message.target != Share.Me)) return;
             if (message.total <= 0 || message.total > 2000 || message.index < 0 || message.index >= message.total) return;
 
             var key = (message.from, message.transfer);

@@ -1,3 +1,5 @@
+using System.Reflection;
+using HarmonyLib;
 using StsLogger = MegaCrit.Sts2.Core.Logging.Logger;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Modding;
@@ -14,14 +16,14 @@ namespace Sts2LogShare;
 ///
 /// HOW, in short: Capture collects lines from the game's own global log event; Share streams them
 /// to each partner in numbered, compressed batches and catches up after a drop; FullLog sends whole
-/// files when asked. Nothing here touches game state, so it can't cause a desync. It does add
-/// network message types, which is why every player needs it (see Net.cs).
+/// files when asked. Nothing here touches game state, so it can't cause a desync, and it keeps its
+/// packets apart from the game's own, so players with and without it can play together (see Net.cs).
 /// </summary>
 [ModInitializer(nameof(Initialize))]
 public static class Main
 {
     public const string ModId = "Sts2LogShare";
-    public const string Version = "0.1.2";
+    public const string Version = "0.2.0";
     public const string VerifiedAgainstGameVersion = "0.111.1";
 
     public static StsLogger Logger { get; } = new(ModId, LogType.Generic);
@@ -30,6 +32,7 @@ public static class Main
     {
         try
         {
+            new Harmony(ModId).PatchAll(Assembly.GetExecutingAssembly());
             Capture.Start();
             Share.Start();
             Logger.Info($"{ModId} {Version} initialised. In co-op, logs are shared into logs/coop; " +

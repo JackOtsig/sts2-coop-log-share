@@ -1,24 +1,92 @@
-using MegaCrit.Sts2.Core.Logging;
+using System.Buffers.Binary;
+using System.Reflection;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
-using MegaCrit.Sts2.Core.Multiplayer.Transport;
 
 namespace Sts2LogShare;
 
-// Mod-defined network messages. The game finds them by reflection
-// (MessageTypes.Initialize: INetMessageSubtypes.All + ReflectionHelper.GetSubtypesInMods<INetMessage>()),
-// and wire ids come from sorting ALL message types by short name. Adding types renumbers the
-// game's own ids, so every player must load the same mods: the manifest is affects_gameplay: true
-// so the join check enforces that. Every name starts with Sts2LogShare so it can't collide.
+// These are deliberately NOT INetMessage types, so only the players who want this mod need it.
 //
-// All of them: Reliable, ShouldBroadcast (a client can only reach the host; the host passes it on,
-// and each receiver ignores messages addressed to someone else), and VeryDebug so the message bus
-// doesn't log our own traffic into the lines we're sharing.
+// The game numbers every INetMessage type it finds, and each player's numbers have to match. Types
+// from mods that don't affect gameplay are numbered last, which protects the game's own messages,
+// but two players with different optional mods would still disagree about the numbers at the end.
+// So our packets stay out of that list: they go straight to the transport with their own header,
+// and PacketPatches picks them up before the game looks at them. Players without the mod are never
+// sent one (see Share).
+//
+// Every message starts with from and target, because the host reads those to pass it on.
+
+/// <summary>Packs our messages: header, kind, then the message itself.</summary>
+internal static class Wire
+{
+    /// <summary>Raise this when a message changes shape. Players on different numbers don't share.</summary>
+    private const byte Protocol = 1;
+
+    // The first byte is where the game puts its message number; it has nowhere near 255 of them.
+    private static readonly byte[] Magic = { 0xFF, (byte)'S', (byte)'L', (byte)'S' };
+
+    private static readonly Type[] Kinds =
+    {
+        typeof(Sts2LogShareHelloMessage), typeof(Sts2LogShareLinesMessage),
+        typeof(Sts2LogShareFileRequestMessage), typeof(Sts2LogShareFileChunkMessage),
+    };
+
+    internal static bool IsOurs(byte[] packet) => packet.AsSpan().StartsWith(Magic);
+
+    internal static byte[] Pack<T>(T message) where T : struct, IPacketSerializable
+    {
+        var writer = new PacketWriter { WarnOnGrow = false };
+        writer.WriteBytes(Magic, Magic.Length);
+        writer.WriteByte(Protocol);
+        writer.WriteByte((byte)Array.IndexOf(Kinds, typeof(T)));
+        message.Serialize(writer);
+        return writer.Buffer.AsSpan(0, writer.BytePosition).ToArray();
+    }
+
+    /// <summary>Null if it comes from a version of this mod that packs messages differently.</summary>
+    internal static IPacketSerializable? Unpack(byte[] packet, out ulong from, out ulong target)
+    {
+        from = target = 0;
+        int head = Magic.Length;
+        if (packet.Length < head + 18 || packet[head] != Protocol || packet[head + 1] >= Kinds.Length) return null;
+        from = BinaryPrimitives.ReadUInt64LittleEndian(packet.AsSpan(head + 2));
+        target = BinaryPrimitives.ReadUInt64LittleEndian(packet.AsSpan(head + 10));
+
+        var reader = new PacketReader();
+        reader.Reset(packet);
+        for (int i = 0; i < head + 2; i++) reader.ReadByte();
+        var message = (IPacketSerializable)Activator.CreateInstance(Kinds[packet[head + 1]])!;
+        message.Deserialize(reader);
+        return message;
+    }
+}
+
+/// <summary>Takes our packets out before the game tries to read them as its own.</summary>
+[HarmonyPatch]
+internal static class PacketPatches
+{
+    private static IEnumerable<MethodBase> TargetMethods() => new[]
+    {
+        AccessTools.Method(typeof(NetHostGameService), nameof(NetHostGameService.OnPacketReceived)),
+        AccessTools.Method(typeof(NetClientGameService), nameof(NetClientGameService.OnPacketReceived)),
+    };
+
+    [HarmonyPrefix]
+    private static bool TakeOurs(INetGameService __instance, ulong senderId, byte[] packetBytes)
+    {
+        if (!Wire.IsOurs(packetBytes)) return true;
+        Share.OnPacket(__instance, senderId, packetBytes);
+        return false;
+    }
+}
 
 /// <summary>
 /// "Here's who I am and how much of your log I have." Sent on connecting (resync: start sending me
 /// from here), after a gap (resync), and every 5 seconds as a heartbeat (no resync).
 /// </summary>
-public struct Sts2LogShareHelloMessage : INetMessage, IPacketSerializable
+public struct Sts2LogShareHelloMessage : IPacketSerializable
 {
     public ulong from;
     public ulong target;             // 0 = everyone
@@ -26,11 +94,6 @@ public struct Sts2LogShareHelloMessage : INetMessage, IPacketSerializable
     public bool wantReply;
     public bool resync;
     public List<(ulong netId, uint session, int seq)> known;
-
-    public bool ShouldBroadcast => true;
-    public NetTransferMode Mode => NetTransferMode.Reliable;
-    public LogLevel LogLevel => LogLevel.VeryDebug;
-    public bool ShouldBuffer => false;
 
     public void Serialize(PacketWriter writer)
     {
@@ -61,12 +124,10 @@ public struct Sts2LogShareHelloMessage : INetMessage, IPacketSerializable
         for (int i = 0; i < n; i++)
             known.Add((reader.ReadULong(), (uint)reader.ReadULong(), reader.ReadInt()));
     }
-
-    public override string ToString() => $"Sts2LogShareHello {from}->{target}";
 }
 
 /// <summary>A batch of numbered log lines, deflate-compressed.</summary>
-public struct Sts2LogShareLinesMessage : INetMessage, IPacketSerializable
+public struct Sts2LogShareLinesMessage : IPacketSerializable
 {
     public ulong from;
     public ulong target;
@@ -75,11 +136,6 @@ public struct Sts2LogShareLinesMessage : INetMessage, IPacketSerializable
     public int count;
     public bool afterResync;         // the first batch after a resync may legitimately skip lines
     public byte[] packed;
-
-    public bool ShouldBroadcast => true;
-    public NetTransferMode Mode => NetTransferMode.Reliable;
-    public LogLevel LogLevel => LogLevel.VeryDebug;
-    public bool ShouldBuffer => false;
 
     public void Serialize(PacketWriter writer)
     {
@@ -102,20 +158,13 @@ public struct Sts2LogShareLinesMessage : INetMessage, IPacketSerializable
         afterResync = reader.ReadBool();
         packed = Bytes.Read(reader);
     }
-
-    public override string ToString() => $"Sts2LogShareLines {from}->{target} #{firstSeq}+{count}";
 }
 
 /// <summary>"Send me your full log files." (F8)</summary>
-public struct Sts2LogShareFileRequestMessage : INetMessage, IPacketSerializable
+public struct Sts2LogShareFileRequestMessage : IPacketSerializable
 {
     public ulong from;
     public ulong target;
-
-    public bool ShouldBroadcast => true;
-    public NetTransferMode Mode => NetTransferMode.Reliable;
-    public LogLevel LogLevel => LogLevel.VeryDebug;
-    public bool ShouldBuffer => false;
 
     public void Serialize(PacketWriter writer)
     {
@@ -128,12 +177,10 @@ public struct Sts2LogShareFileRequestMessage : INetMessage, IPacketSerializable
         from = reader.ReadULong();
         target = reader.ReadULong();
     }
-
-    public override string ToString() => $"Sts2LogShareFileRequest {from}->{target}";
 }
 
 /// <summary>One piece of a gzip-compressed log file.</summary>
-public struct Sts2LogShareFileChunkMessage : INetMessage, IPacketSerializable
+public struct Sts2LogShareFileChunkMessage : IPacketSerializable
 {
     public ulong from;
     public ulong target;
@@ -142,11 +189,6 @@ public struct Sts2LogShareFileChunkMessage : INetMessage, IPacketSerializable
     public int index;
     public int total;
     public byte[] data;
-
-    public bool ShouldBroadcast => true;
-    public NetTransferMode Mode => NetTransferMode.Reliable;
-    public LogLevel LogLevel => LogLevel.VeryDebug;
-    public bool ShouldBuffer => false;
 
     public void Serialize(PacketWriter writer)
     {
@@ -169,8 +211,6 @@ public struct Sts2LogShareFileChunkMessage : INetMessage, IPacketSerializable
         total = reader.ReadInt();
         data = Bytes.Read(reader);
     }
-
-    public override string ToString() => $"Sts2LogShareFileChunk {from}->{target} {index + 1}/{total}";
 }
 
 internal static class Bytes

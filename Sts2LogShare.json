@@ -2,11 +2,11 @@
   "id": "Sts2LogShare",
   "name": "Co-op Log Share",
   "author": "Jack",
-  "description": "In co-op, each player's game log is copied to the other players as you play, into one folder per session with a file per player, all timestamped. Press F8 to fetch your partner's full log. For reporting co-op bugs.",
-  "version": "0.1.2",
+  "description": "Optional in co-op: only players who want it need it, plus the host. Their game logs are copied to each other as you play, into one folder per session with a file per player, all timestamped. Press F8 to fetch your partner's full log of the lobby. Only the current lobby is shared. For reporting co-op bugs.",
+  "version": "0.2.0",
   "has_pck": false,
   "has_dll": true,
-  "affects_gameplay": true,
+  "affects_gameplay": false,
   "min_game_version": "0.111.1",
   "dependencies": []
 }
