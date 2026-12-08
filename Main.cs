@@ -23,7 +23,7 @@ namespace Sts2LogShare;
 public static class Main
 {
     public const string ModId = "Sts2LogShare";
-    public const string Version = "0.2.0";
+    public const string Version = "0.3.0";
     public const string VerifiedAgainstGameVersion = "0.111.1";
 
     public static StsLogger Logger { get; } = new(ModId, LogType.Generic);

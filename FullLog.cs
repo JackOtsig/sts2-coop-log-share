@@ -41,19 +41,22 @@ internal static class FullLog
     private static readonly Dictionary<(ulong, uint), Incoming> _receiving = new();
     private static uint _nextId = (uint)Random.Shared.Next(1, 1 << 20);
 
-    internal static void Request()
+    /// <summary>Returns what it told the player.</summary>
+    internal static string Request()
     {
+        string said;
         var peers = Share.LivePeers();
         if (peers.Count == 0)
         {
-            Toast.Show(L.T("Co-op Log Share: no partner with this mod is connected right now."));
-            return;
+            Toast.Show(said = L.T("Co-op Log Share: no partner with this mod is connected right now."));
+            return said;
         }
         foreach (var peer in peers)
             Share.Send(new Sts2LogShareFileRequestMessage { from = Share.Me, target = peer.NetId }, peer.NetId);
         string names = string.Join(" and ", peers.Select(p => p.Name));
-        Toast.Show(L.F("Asking {0} for their full log...", string.Join(L.T(" and "), peers.Select(p => p.Name))));
+        Toast.Show(said = L.F("Asking {0} for their full log...", string.Join(L.T(" and "), peers.Select(p => p.Name))));
         Main.Logger.Info($"Asked {names} for their full log of this lobby.");
+        return said;
     }
 
     internal static void OnRequest(Sts2LogShareFileRequestMessage message)

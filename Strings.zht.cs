@@ -13,5 +13,15 @@ internal static partial class L
         ["Sending your game log to {0}..."] = "正在將你的遊戲日誌傳送給{0}……",
         ["Finished sending your game log to {0}."] = "你的遊戲日誌已傳送給{0}。",
         ["Saved {0}'s {1} to {2}"] = "已將{0}的{1}儲存到{2}",
+
+        // SSMM: settings and Control Panel
+        ["Get everyone's full log"] =
+            "獲取所有人的完整日誌",
+        ["The same as pressing F8. Asks every player in your lobby who has this mod for their log of this lobby."] =
+            "與按F8相同。向房間裡每位裝有本模組的玩家索取本房間的日誌。",
+        ["Open the shared logs folder"] =
+            "開啟共享日誌資料夾",
+        ["No logs have been shared yet."] =
+            "還沒有共享過日誌。",
     };
 }
