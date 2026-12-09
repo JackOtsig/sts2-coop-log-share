@@ -4,7 +4,7 @@ using Sts2Loc;
 
 namespace Sts2LogShare;
 
-/// <summary>A short line of text at the top of the screen, for F8 feedback.</summary>
+/// <summary>A short line of text at the top of the screen, about full logs.</summary>
 internal static class Toast
 {
     private static CanvasLayer? _layer;
@@ -13,6 +13,7 @@ internal static class Toast
 
     internal static void Show(string text, double seconds = 6)
     {
+        if (!ModMenuPage.ShowMessages) return;
         try
         {
             var host = NGame.Instance;

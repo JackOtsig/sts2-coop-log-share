@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Godot;
 
@@ -13,16 +14,47 @@ internal static class Files
     private static readonly Dictionary<string, StreamWriter> _writers = new();
     private static int _ownWritten;
 
-    internal static string Folder =>
-        _folder ??= Path.Combine(ProjectSettings.GlobalizePath("user://logs/coop"),
-                                 Capture.SessionStart.ToString("yyyy-MM-dd HH.mm.ss"));
+    private const string Stamp = "yyyy-MM-dd HH.mm.ss";
+
+    internal static string Folder => _folder ??= Path.Combine(Root, Capture.SessionStart.ToString(Stamp, CultureInfo.InvariantCulture));
+
+    /// <summary>Holds every session's folder.</summary>
+    internal static string Root => ProjectSettings.GlobalizePath("user://logs/coop");
 
     /// <summary>Shown to players: the folder relative to the game's data folder.</summary>
-    internal static string ShortFolder => $"logs/coop/{Capture.SessionStart:yyyy-MM-dd HH.mm.ss}";
+    internal static string ShortFolder => $"logs/coop/{Path.GetFileName(Folder)}";
 
     internal static bool Started { get; private set; }
 
-    internal static void Start() => Started = true;
+    internal static void Start()
+    {
+        if (Started) return;
+        Started = true;
+        int days = (int)ModMenuPage.DeleteAfter;
+        if (days > 0) Main.Logger.Info($"Deleted the shared logs of {DeleteEarlier(DateTime.Now.AddDays(-days))} session(s) older than {days} days.");
+    }
+
+    /// <summary>Earlier sessions' folders. Anything not named by this mod is left alone.</summary>
+    internal static IEnumerable<(string Path, DateTime Started)> Earlier()
+    {
+        if (!Directory.Exists(Root)) yield break;
+        foreach (var path in Directory.GetDirectories(Root))
+            if (Path.GetFileName(path) != Path.GetFileName(Folder)
+                && DateTime.TryParseExact(Path.GetFileName(path), Stamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var started))
+                yield return (path, started);
+    }
+
+    /// <summary>Deletes earlier sessions that started before then. Returns how many.</summary>
+    internal static int DeleteEarlier(DateTime before)
+    {
+        int deleted = 0;
+        foreach (var (path, _) in Earlier().Where(s => s.Started < before).ToList())
+        {
+            try { Directory.Delete(path, recursive: true); deleted++; }
+            catch (Exception ex) { Main.Logger.Warn($"Could not delete {Redact.Text(path)}: {ex.Message}"); }
+        }
+        return deleted;
+    }
 
     /// <summary>Copies any new lines of your own into your file.</summary>
     internal static void WriteOwn(string myName)

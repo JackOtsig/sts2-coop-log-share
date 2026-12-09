@@ -21,12 +21,14 @@ namespace Sts2LogShare;
 ///
 /// THE PROTOCOL (all reliable, so lines arrive in order while connected):
 ///   * Hello, from the host first, then from each client to everyone: "I'm here, I have your lines
-///     up to N (from your session S); send the rest, and say hello back." The reply carries the same, so both directions catch up. This is
-///     what refills the lines lost while someone was disconnected.
+///     up to N (from your session S); send the rest, and say hello back." The reply carries the
+///     same, so both directions catch up. This is what refills the lines lost while someone was
+///     disconnected.
 ///   * Lines: up to 500 numbered lines per message, deflate-compressed, at most 64 KB of text per
 ///     partner every quarter second, so a big catch-up never floods the game's own traffic.
-///   * Heartbeat (a Hello without resync) every 5 seconds to each partner that has said hello. A partner not heard from for 15 seconds
-///     isn't sent anything until they are heard from again, and then they're resynced.
+///   * Heartbeat (a Hello without resync) every 5 seconds to each partner that has said hello. A
+///     partner not heard from for 15 seconds isn't sent anything until they are heard from again,
+///     and then they're resynced.
 ///   * A batch that skips lines (something got lost) is dropped and a resync is asked for.
 ///
 /// A partner restarting their game shows up as a new session id: their file gets a marker line
@@ -68,16 +70,19 @@ internal static class Share
         SceneTree? tree;
         while ((tree = Engine.GetMainLoop() as SceneTree) is null) await Task.Delay(500);
         double nextTick = 0, lastWarn = -60;
-        bool f8WasDown = false;
+        bool wasDown = false;
+        var lastKey = ModMenuPage.FullLogKey;
         while (true)
         {
             await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
             _now = Time.GetTicksMsec() / 1000.0;
             try
             {
-                bool f8 = Input.IsKeyPressed(Key.F8);
-                if (f8 && !f8WasDown) FullLog.Request();
-                f8WasDown = f8;
+                var key = ModMenuPage.FullLogKey;
+                bool down = key != Key.None && Input.IsKeyPressed(key);
+                // A key that was only just chosen is still held down from choosing it.
+                if (down && !wasDown && key == lastKey) FullLog.Request();
+                (wasDown, lastKey) = (down, key);
 
                 if (_now >= nextTick)
                 {
@@ -106,8 +111,9 @@ internal static class Share
         {
             if (_helloPending && _hostHasMod) { _helloPending = false; SendHello(0, wantReply: true, resync: true); }
 
-            foreach (var peer in _peers.Values)
-                if (IsLive(peer)) SendLines(peer);
+            if (ModMenuPage.ShareLive)
+                foreach (var peer in _peers.Values)
+                    if (IsLive(peer)) SendLines(peer);
 
             if (_now >= _nextHeartbeat)
             {
@@ -210,6 +216,7 @@ internal static class Share
                 case Sts2LogShareLinesMessage lines: OnLines(lines); break;
                 case Sts2LogShareFileRequestMessage request: FullLog.OnRequest(request); break;
                 case Sts2LogShareFileChunkMessage chunk: FullLog.OnChunk(chunk); break;
+                case Sts2LogShareFileRefusedMessage refused: FullLog.OnRefused(refused); break;
             }
         }
         catch (Exception ex) { Main.Logger.Warn($"Bad log share packet: {ex.Message}"); }
@@ -286,7 +293,7 @@ internal static class Share
             {
                 var mine = (message.known ?? new()).FirstOrDefault(k => k.netId == Me);
                 int have = mine.netId == Me && mine.session == Capture.SessionId ? mine.seq : 0;
-                peer.NextToSend = Math.Max(have + 1, Math.Max(Capture.FirstSeq, Lobby.Current!.Seq));
+                peer.NextToSend = Math.Max(have + 1, Lobby.FirstShared);
                 peer.AfterResync = true;
             }
             if (!peer.Ready) Main.Logger.Info($"Sharing logs with {peer.Name}.");
@@ -301,7 +308,7 @@ internal static class Share
 
     private static void SendLines(Peer peer)
     {
-        if (peer.NextToSend < Capture.FirstSeq) { peer.NextToSend = Capture.FirstSeq; peer.AfterResync = true; }
+        if (peer.NextToSend < Lobby.FirstShared) { peer.NextToSend = Lobby.FirstShared; peer.AfterResync = true; }
         int budget = BudgetPerTick;
         while (peer.NextToSend <= Capture.LastSeq && budget > 0)
         {

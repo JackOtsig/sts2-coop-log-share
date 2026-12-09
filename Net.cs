@@ -31,6 +31,7 @@ internal static class Wire
     {
         typeof(Sts2LogShareHelloMessage), typeof(Sts2LogShareLinesMessage),
         typeof(Sts2LogShareFileRequestMessage), typeof(Sts2LogShareFileChunkMessage),
+        typeof(Sts2LogShareFileRefusedMessage),      // from 0.4.0; older versions skip it
     };
 
     internal static bool IsOurs(byte[] packet) => packet.AsSpan().StartsWith(Magic);
@@ -160,8 +161,27 @@ public struct Sts2LogShareLinesMessage : IPacketSerializable
     }
 }
 
-/// <summary>"Send me your full log files." (F8)</summary>
+/// <summary>"Send me your full log files." (F8, unless they chose another key)</summary>
 public struct Sts2LogShareFileRequestMessage : IPacketSerializable
+{
+    public ulong from;
+    public ulong target;
+
+    public void Serialize(PacketWriter writer)
+    {
+        writer.WriteULong(from);
+        writer.WriteULong(target);
+    }
+
+    public void Deserialize(PacketReader reader)
+    {
+        from = reader.ReadULong();
+        target = reader.ReadULong();
+    }
+}
+
+/// <summary>"I've turned that off." The answer to a file request.</summary>
+public struct Sts2LogShareFileRefusedMessage : IPacketSerializable
 {
     public ulong from;
     public ulong target;

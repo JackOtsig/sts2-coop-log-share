@@ -23,7 +23,7 @@ namespace Sts2LogShare;
 public static class Main
 {
     public const string ModId = "Sts2LogShare";
-    public const string Version = "0.3.0";
+    public const string Version = "0.4.0";
     public const string VerifiedAgainstGameVersion = "0.111.1";
 
     public static StsLogger Logger { get; } = new(ModId, LogType.Generic);
@@ -36,7 +36,7 @@ public static class Main
             Capture.Start();
             Share.Start();
             Logger.Info($"{ModId} {Version} initialised. In co-op, logs are shared into logs/coop; " +
-                        "F8 fetches your partner's full log.");
+                        "F8 (or the key chosen in SSMM) fetches your partner's full log.");
         }
         catch (Exception ex)
         {

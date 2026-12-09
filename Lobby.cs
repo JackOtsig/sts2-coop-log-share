@@ -9,7 +9,7 @@ namespace Sts2LogShare;
 
 /// <summary>
 /// Where the current lobby starts in this game's log. Nothing from before that point is shared, so
-/// solo play and earlier lobbies stay private.
+/// solo play and earlier lobbies stay private, unless this player has chosen otherwise in SSMM.
 ///
 /// The starting point is noted when the game creates the connection (hosting or joining). Dropping
 /// out and coming back creates a new connection, but it's still the same lobby if it's the same run
@@ -27,6 +27,9 @@ internal static class Lobby
     private static int _count;
 
     internal static Start? Current { get; private set; }
+
+    /// <summary>The first line the others may have.</summary>
+    internal static int FirstShared => Math.Max(Capture.FirstSeq, ModMenuPage.OnlyThisLobby ? Current!.Seq : 1);
 
     private static IEnumerable<MethodBase> TargetMethods() =>
         new[] { typeof(NetHostGameService), typeof(NetClientGameService) }.Select(t => t.GetConstructors().Single());

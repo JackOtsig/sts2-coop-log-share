@@ -7,11 +7,13 @@ using Sts2Loc;
 namespace Sts2LogShare;
 
 /// <summary>
-/// F8: fetch every partner's complete log of the current lobby.
+/// F8 (or the key chosen in SSMM): fetch every partner's complete log of the current lobby.
 ///
-/// The partner sends their godot.log from the point where the lobby started (see Lobby). It's
-/// gzipped (about a tenth of the size) and sent in 48 KB pieces, one piece per quarter second
-/// (about 190 KB/s), so a 2-3 MB compressed log takes 10-20 seconds and doesn't crowd out
+/// The partner sends their godot.log from the point where the lobby started (see Lobby), or a refusal
+/// if they've turned this off. If they've chosen to share more than the lobby, it's the whole file plus
+/// the newest older one: people often restart after something breaks, and then the log that saw it is
+/// the older one. It's gzipped (about a tenth of the size) and sent in 48 KB pieces, at most one per
+/// quarter second (about 190 KB/s, or slower if they've chosen that), so a 2-3 MB compressed log takes 10-20 seconds and doesn't crowd out
 /// the game's own traffic. Received files are saved into the session folder.
 /// </summary>
 internal static class FullLog
@@ -39,6 +41,7 @@ internal static class FullLog
     private static readonly ConcurrentQueue<Outgoing> _prepared = new();
     private static readonly List<Outgoing> _sending = new();
     private static readonly Dictionary<(ulong, uint), Incoming> _receiving = new();
+    private static int _credit;             // bytes we may send now
     private static uint _nextId = (uint)Random.Shared.Next(1, 1 << 20);
 
     /// <summary>Returns what it told the player.</summary>
@@ -62,26 +65,41 @@ internal static class FullLog
     internal static void OnRequest(Sts2LogShareFileRequestMessage message)
     {
         string name = Share.NameOf(message.from);
+        if (!ModMenuPage.ShareFullLog)
+        {
+            Main.Logger.Info($"{name} asked for our full log, which is turned off in the settings.");
+            Share.Send(new Sts2LogShareFileRefusedMessage { from = Share.Me, target = message.from }, message.from);
+            return;
+        }
         Toast.Show(L.F("Sending your game log to {0}...", name));
-        Main.Logger.Info($"{name} asked for our full log of this lobby; sending.");
+        Main.Logger.Info($"{name} asked for our full log; sending.");
 
         ulong to = message.from;
-        string path = Path.Combine(ProjectSettings.GlobalizePath("user://logs"), "godot.log");
-        string marker = Lobby.Current!.Marker;
+        string folder = ProjectSettings.GlobalizePath("user://logs");
+        string? marker = ModMenuPage.OnlyThisLobby ? Lobby.Current!.Marker : null;
         _ = Task.Run(() =>
         {
-            try { _prepared.Enqueue(Prepare(to, path, marker)); }
+            try
+            {
+                _prepared.Enqueue(Prepare(to, Path.Combine(folder, "godot.log"), marker));
+                if (marker is null && Previous(folder) is { } previous) _prepared.Enqueue(Prepare(to, previous, null));
+            }
             catch (Exception ex) { Main.Logger.Warn($"Could not prepare the log file: {ex.Message}"); }
         });
     }
 
-    private static Outgoing Prepare(ulong to, string path, string marker)
+    private static string? Previous(string folder) => Directory.EnumerateFiles(folder, "godot*.log")
+        .Where(f => !string.Equals(Path.GetFileName(f), "godot.log", StringComparison.OrdinalIgnoreCase))
+        .MaxBy(File.GetLastWriteTimeUtc);
+
+    /// <param name="marker">Leave out everything before this text. Null for the whole file.</param>
+    private static Outgoing Prepare(ulong to, string path, string? marker)
     {
         string text;
         using (var stream = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var reader = new StreamReader(stream, Encoding.UTF8))
             text = reader.ReadToEnd();
-        int start = text.IndexOf(marker, StringComparison.Ordinal);
+        int start = marker is null ? 0 : text.IndexOf(marker, StringComparison.Ordinal);
         if (start < 0) throw new InvalidDataException("can't tell where this lobby starts in godot.log, so nothing was sent");
         text = Redact.Text(text[start..]);
 
@@ -98,7 +116,10 @@ internal static class FullLog
         return item;
     }
 
-    /// <summary>Sends one piece per tick, from the first file in line.</summary>
+    internal static void OnRefused(Sts2LogShareFileRefusedMessage message) =>
+        Toast.Show(L.F("{0} has turned off sharing their full log.", Share.NameOf(message.from)));
+
+    /// <summary>Sends at most one piece per tick, from the first file in line.</summary>
     internal static void Pump()
     {
         while (_prepared.TryDequeue(out var ready)) _sending.Add(ready);
@@ -113,6 +134,11 @@ internal static class FullLog
             return;
         }
         item.StalledSince = -1;
+
+        // Called four times a second. At 200 KB/s that's a piece every time.
+        _credit = Math.Min(_credit + ModMenuPage.FullLogSpeed * 1024 / 4, ChunkSize);
+        if (_credit < ChunkSize) return;
+        _credit = 0;
 
         Share.Send(new Sts2LogShareFileChunkMessage
         {

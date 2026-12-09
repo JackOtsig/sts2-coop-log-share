@@ -63,7 +63,7 @@ internal static class Capture
         return level switch
         {
             LogLevel.Info or LogLevel.Warn or LogLevel.Error or LogLevel.Load => true,
-            LogLevel.Debug => DebugContexts.Any(text.StartsWith),
+            LogLevel.Debug => ModMenuPage.CoopDetails && DebugContexts.Any(text.StartsWith),
             _ => false,
         };
     }
