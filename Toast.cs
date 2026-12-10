@@ -1,10 +1,13 @@
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
-using Sts2Loc;
+using Sts2Ui;
 
 namespace Sts2LogShare;
 
-/// <summary>A short line of text at the top of the screen, about full logs.</summary>
+/// <summary>
+/// A short framed message at the top of the screen, about full logs, in the shared look (src/Shared/Ui.cs).
+/// Same layout as Ui.Toast, but one reused message that a newer one replaces, hidden by <see cref="Tick"/>.
+/// </summary>
 internal static class Toast
 {
     private static CanvasLayer? _layer;
@@ -21,17 +24,17 @@ internal static class Toast
             if (_layer is null || !GodotObject.IsInstanceValid(_layer))
             {
                 _layer = new CanvasLayer { Layer = 120, Name = "Sts2LogShareToast" };
-                _label = new Label
-                {
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    AnchorLeft = 0f, AnchorRight = 1f, OffsetTop = 24f, OffsetBottom = 80f,
-                    MouseFilter = Control.MouseFilterEnum.Ignore,
-                };
-                _label.AddThemeFontSizeOverride("font_size", 28);
-                _label.AddThemeColorOverride("font_outline_color", Colors.Black);
-                _label.AddThemeConstantOverride("outline_size", 8);
-                L.Font(_label);   // the default theme font has no Chinese glyphs
-                _layer.AddChild(_label);
+                // The theme carries the game's font for the language, Chinese included.
+                var place = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore, Theme = Ui.Theme };
+                place.SetAnchorsPreset(Control.LayoutPreset.TopWide);
+                place.OffsetTop = 96;
+                var panel = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore, CustomMinimumSize = new Vector2(480, 0) };
+                _label = Ui.Text(text);
+                _label.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
+                _label.AutowrapMode = TextServer.AutowrapMode.Off;
+                panel.AddChild(_label);
+                place.AddChild(panel);
+                _layer.AddChild(place);
                 host.AddChild(_layer);
             }
             _label!.Text = text;

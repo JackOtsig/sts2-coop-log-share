@@ -40,6 +40,12 @@ Each player's settings only affect what that player sends and keeps.
 
 **Co-op:** nobody has to have this mod to join, even if the host does. Logs are only shared between players who have it, and the host has to be one of them. Players without it aren't sent anything, and their logs aren't shared.
 
+![](docs/image.png)
+
+![](docs/01-ssmm-logshare-toast.png)
+
+![](docs/02-ssmm-ssmm-sts2logshare.png)
+
 ## Building
 
 You need the .NET 9 SDK. Run `dotnet build -c Release`. It uses your installed copy of the game if it finds one, and public reference assemblies if it doesn't. The mod is `bin/Release/net9.0/Sts2LogShare.dll` plus `Sts2LogShare.json`.
